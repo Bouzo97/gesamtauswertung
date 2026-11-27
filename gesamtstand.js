@@ -21,7 +21,9 @@
  *   Truppen          Off+Deff-Bauernhofplätze / Referenz
  *   Raubzug          Raubzug-Quote (Rekord, Soll aus der Welt-Eichung) / Ziel-Quote
  *   Truppen je Punkt Off+Deff-BH je 1.000 Punkte / Referenz        (passen die Truppen zur Größe?)
- *   Raubzug je Truppe Raubzug-Beute in % der Tragekapazität der raubzugfähigen Truppen / Referenz   (werden die Truppen genutzt?)
+ *   Raubzug je Truppe Raubzug-Beute in % des theoretischen Maximums aus den Truppen / Referenz   (werden die Truppen genutzt?)
+ *                     Maximum = beste Aufteilung der Truppen auf die 4 Raubzug-Stufen, durchgehend 24 h wiederholt,
+ *                     je Dorf aus der Truppenübersicht jedes Spielers (ohne Dorf-Daten: gleichmäßig verteilt); Konstanten der Welt aus der Raubzug-Seite
  * Referenz = Median der ausgewerteten Spieler oder ein selbst eingetragener fester Wert.
  *
  * Nutzung: Schnellleiste  javascript:$.getScript('https://DEINE-URL/gesamt-iststand.js');void(0);
@@ -43,7 +45,7 @@
     // Gesamtwert
     scoreMin: 10, scoreMax: 150,   // jede Zielerfüllung wird für den Gesamtwert auf diesen Bereich begrenzt
   };
-  const DEFAULTS = { tags: '', wp: 20, wt: 20, wr: 20, wd: 20, wa: 20, raubZiel: 70, refP: '', refT: '', refD: '', refA: '', raubNeu: true, stamm: true, details: false };
+  const DEFAULTS = { tags: '', wp: 20, wt: 20, wr: 20, wd: 20, wa: 20, raubZiel: 70, refP: '', refT: '', refD: '', refA: '', raubNeu: true, dorf: true, stamm: true, details: false };
 
   // ---------------------------------------------------------------- Grundlagen
   const gd = window.game_data;
@@ -77,7 +79,7 @@
     const e = {
       tags: q('#gi-tags').value, wp: +q('#gi-wp').value, wt: +q('#gi-wt').value, wr: +q('#gi-wr').value, wd: +q('#gi-wd').value, wa: +q('#gi-wa').value,
       raubZiel: +q('#gi-rz').value, refP: q('#gi-refp').value.trim(), refT: q('#gi-reft').value.trim(), refD: q('#gi-refd').value.trim(), refA: q('#gi-refa').value.trim(),
-      raubNeu: q('#gi-raubneu').checked, stamm: q('#gi-stamm').checked, details: q('#gi-details').checked,
+      raubNeu: q('#gi-raubneu').checked, dorf: q('#gi-dorf').checked, stamm: q('#gi-stamm').checked, details: q('#gi-details').checked,
     };
     try { localStorage.setItem(CKEY, JSON.stringify(e)); } catch (x) { /* ignorieren */ }
     return e;
@@ -103,6 +105,35 @@
   const RAUBEINH = ['spear', 'sword', 'axe', 'archer', 'light', 'marcher', 'heavy'];   // Einheiten, die auf Raubzug gehen können
   const TRAGE = { spear: 25, sword: 15, axe: 10, archer: 10, light: 80, marcher: 50, heavy: 50 };   // Tragekapazität je Einheit (nur raubzugfähige)
   const uInfo = (u) => UNITS[u] || { bh: 0, g: '' };
+
+  // ---------------------------------------------------------------- Raubzug-Modell (Maximum pro Tag)
+  // Beute je Lauf einer Stufe: R = Stufenfaktor * Tragekapazität.  Dauer: ((R^2 * 100)^Exponent + Basis-Sekunden) * Faktor.
+  // Die Welt-Konstanten stehen im Quelltext der Raubzug-Seite (Exponent, Basis-Sekunden, Faktor, Stufenfaktoren, Trage-Faktor).
+  const SKEY2 = 'gi_scav_' + gd.world;
+  const SCAV_STANDARD = { exp: 0.45, ini: 1800, fac: 1, lf: [0.1, 0.25, 0.5, 0.75], carryF: 1, quelle: 'Standardwerte' };
+  async function ladeScavKonst() {
+    try { const c = JSON.parse(localStorage.getItem(SKEY2)); if (c && c.k && Date.now() - c.t < 30 * 864e5) return c.k; } catch (x) { /* neu lesen */ }
+    try {
+      const html = await holeText(`${location.origin}/game.php?${gd.village ? 'village=' + gd.village.id + '&' : ''}screen=place&mode=scavenge`);
+      const num = (re) => { const m = html.match(re); return m ? parseFloat(m[1]) : null; };
+      const lf = [...html.matchAll(/"loot_factor"\s*:\s*([0-9.]+)/g)].map((m) => parseFloat(m[1])).filter((v) => v > 0 && v <= 1).slice(0, 4);
+      const k = { exp: num(/"duration_exponent"\s*:\s*([0-9.]+)/), ini: num(/"duration_initial_seconds"\s*:\s*([0-9.]+)/), fac: num(/"duration_factor"\s*:\s*([0-9.]+)/), lf, carryF: num(/"unit_carry_factor"\s*:\s*([0-9.]+)/) || 1, quelle: 'aus dem Spiel gelesen' };
+      if (!(k.exp > 0 && k.ini >= 0 && k.fac > 0 && lf.length === 4 && lf.every((v, i) => i === 0 || v > lf[i - 1]))) throw new Error('Konstanten nicht gefunden');
+      try { localStorage.setItem(SKEY2, JSON.stringify({ t: Date.now(), k })); } catch (x) { /* ignorieren */ }
+      return k;
+    } catch (x) { return SCAV_STANDARD; }
+  }
+  // Höchste Beute pro Sekunde in einem Dorf mit Tragekapazität c: Kapazität in kleinen Schritten immer der Stufe geben, die den größten Zuwachs bringt
+  function maxRateProSek(c, K) {
+    const g = (R) => (R <= 0 ? 0 : R / ((Math.pow(R * R * 100, K.exp) + K.ini) * K.fac));
+    const steps = 2000, d = c / steps, alloc = K.lf.map(() => 0);
+    for (let i = 0; i < steps; i++) {
+      let b = 0, bg = -1;
+      K.lf.forEach((l, k) => { const gain = g(l * (alloc[k] + d)) - g(l * alloc[k]); if (gain > bg) { bg = gain; b = k; } });
+      alloc[b] += d;
+    }
+    return K.lf.reduce((a, l, k) => a + g(l * alloc[k]), 0);
+  }
   const TKEY = 'tv_hist_' + gd.world;
   const ladeTHist = () => { try { const h = JSON.parse(localStorage.getItem(TKEY)); return h && typeof h === 'object' ? h : {}; } catch (e) { return {}; } };
   function speichereTHist(h) {
@@ -162,6 +193,53 @@
       for (let i = 0; i < snap.u.length; i++) { if (!RAUBEINH.includes(snap.u[i])) continue; if (vals[i] == null) { kap = null; break; } kap += vals[i] * (TRAGE[snap.u[i]] || 0); }
       out.set(id, { od: off != null && def != null ? off + def : null, kap });
     });
+    return out;
+  }
+
+  // Truppen je Dorf eines Spielers (Stamm > Mitglieder > Truppen > Spieler auswählen): Tragekapazität der raubzugfähigen Truppen pro Dorf
+  const DKEY = 'gi_dorf_' + gd.world;
+  const ladeDorfKap = () => { try { const o = JSON.parse(localStorage.getItem(DKEY)); return (o && o.p) || {}; } catch (e) { return {}; } };
+  function parseDoerfer(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    let tab = null;
+    doc.querySelectorAll('table').forEach((t) => {
+      if (tab || !t.rows.length) return;
+      const cells = [...t.rows[0].cells];
+      if (cells.length <= 25 && cells.filter((c) => c.querySelector('img[src*="unit_"]')).length >= 3) tab = t;
+    });
+    if (!tab) return null;
+    const spalten = [];
+    [...tab.rows[0].cells].forEach((c, i) => {
+      const im = c.querySelector('img[src*="unit_"]');
+      const m = im && (im.getAttribute('src') || '').match(/unit_([a-z]+)\./);
+      if (m) spalten.push({ i, u: m[1] });
+    });
+    const zahl = (x) => { const z = String(x || '').replace(/[\s.]/g, ''); return /^\d+$/.test(z) ? parseInt(z, 10) : null; };
+    const kaps = [];
+    for (const tr of [...tab.rows].slice(1)) {
+      if (/^zusammenfassung/i.test(tr.cells[0].textContent.trim())) continue;
+      let kap = 0;
+      for (const sp of spalten) {
+        if (!RAUBEINH.includes(sp.u)) continue;
+        const v = zahl(tr.cells[sp.i] && tr.cells[sp.i].textContent);
+        if (v == null) return null;   // nicht freigegeben
+        kap += v * (TRAGE[sp.u] || 0);
+      }
+      kaps.push(kap);
+    }
+    return kaps.length ? kaps : null;
+  }
+  async function leseDoerfer(ids, fortschritt) {
+    const basis = `${location.origin}/game.php?${gd.village ? 'village=' + gd.village.id + '&' : ''}screen=ally&mode=members_troops`;
+    const out = {};
+    let n = 0;
+    for (const id of ids) {
+      n++;
+      fortschritt(`Truppen je Dorf: Spieler ${n} von ${ids.length}…`);
+      try { const k = parseDoerfer(await holeText(`${basis}&player_id=${id}`)); if (k) out[id] = k; } catch (e) { /* Spieler überspringen */ }
+      await sleep(CFG.pauseMs);
+    }
+    try { localStorage.setItem(DKEY, JSON.stringify({ t: Date.now(), p: out })); } catch (e) { /* ignorieren */ }
     return out;
   }
 
@@ -302,6 +380,8 @@
       }
       setStatus('Werte aus…');
       const C = bestimmeC(raub, players);
+      const K = await ladeScavKonst();
+      hinweise.push(`Raubzug-Konstanten (${K.quelle}): Stufen ${K.lf.map((x) => Math.round(x * 100) + ' %').join(' / ')}, Exponent ${K.exp}, Basis ${K.ini} s, Faktor ${K.fac}`);
 
       // Raubzug-Rekorde: frisch gelesen (und gespeichert) oder zuletzt gespeicherte
       const rHist = ladeRHist(), heuteKey = tagKey(new Date());
@@ -327,12 +407,17 @@
       const tNow = tLatest ? truppenWerte(tHist[tLatest]) : new Map();
       if (tLatest && tLatest < heuteKey) hinweise.push(`Truppen-Stand vom ${tLatest.split('-').reverse().join('.')} (nicht von heute).`);
       if (!tLatest) hinweise.push('Keine Truppendaten vorhanden.');
+      let dorfKap = {};
+      if (e.dorf) {
+        if (neuLesen) dorfKap = await leseDoerfer(members.filter((p) => tNow.get(p.id) && tNow.get(p.id).od != null).map((p) => p.id), setStatus);
+        else dorfKap = ladeDorfKap();
+      }
 
       const rows = members.map((p) => {
         const r = { id: p.id, name: p.name, tag: tagVon[p.ally], punkte: p.punkte, doerfer: p.doerfer };
         const tn = tNow.get(p.id);
         r.bh = tn ? tn.od : null;
-        r.kap = tn ? tn.kap : null;
+        r.kap = tn && tn.kap != null ? tn.kap * K.carryF : null;
         r.truppenStatus = !tn ? 'fehlt' : tn.od == null ? 'frei' : 'ok';
         r.dichte = r.bh != null && p.punkte ? (r.bh / p.punkte) * 1000 : null;
         const rk = rekord.get(p.id);
@@ -341,12 +426,18 @@
         r.beute = rk ? rk.v : null;
         r.rekordDatum = rk ? rk.datum : '';
         r.rekordAlter = rk ? alterInTagen(rk.datum) : null;
-        r.ausl = rk && r.kap > 0 ? (rk.v / r.kap) * 100 : null;   // Beute in % der Tragekapazität
+        // theoretisches Maximum pro Tag: Truppen gleichmäßig auf die Dörfer, beste Stufen-Aufteilung, durchgehend wiederholt
+        const dk = dorfKap[p.id];
+        if (dk && dk.length) { r.maxTag = dk.reduce((a, c) => a + maxRateProSek(c * K.carryF, K) * 86400, 0); r.maxArt = 'je Dorf'; }
+        else if (r.kap > 0 && p.doerfer > 0) { r.maxTag = maxRateProSek(r.kap / p.doerfer, K) * 86400 * p.doerfer; r.maxArt = 'geschätzt (gleichmäßig)'; }
+        else { r.maxTag = null; r.maxArt = ''; }
+        r.ausl = rk && r.maxTag > 0 ? (rk.v / r.maxTag) * 100 : null;   // Rekord-Beute in % des Maximums
         return r;
       });
 
       // Referenzen: fester Wert oder Median der ausgewerteten Spieler
-      const refs = [['P', 'punkte', e.refP, 'Punkte'], ['T', 'bh', e.refT, 'Off+Deff-BH'], ['D', 'dichte', e.refD, 'BH je 1.000 Punkte'], ['A', 'ausl', e.refA, 'Beute in % der Tragekapazität']];
+      { const nD = rows.filter((r) => r.maxArt === 'je Dorf').length, nG = rows.filter((r) => r.maxArt && r.maxArt !== 'je Dorf').length; if (nD || nG) hinweise.push(`Max. Beute/Tag: ${nD} Spieler aus den Truppen je Dorf berechnet${nG ? `, ${nG} geschätzt (Truppen gleichmäßig auf die Dörfer verteilt)` : ''}.`); }
+      const refs = [['P', 'punkte', e.refP, 'Punkte'], ['T', 'bh', e.refT, 'Off+Deff-BH'], ['D', 'dichte', e.refD, 'BH je 1.000 Punkte'], ['A', 'ausl', e.refA, 'Beute in % vom Maximum']];
       const ref = {};
       const refText = [];
       refs.forEach(([k, f, fest, name]) => {
@@ -393,12 +484,12 @@
   const COLS = [
     { k: 'name', t: 'Spieler', txt: (r) => r.name, val: (r) => r.name, kompakt: 1 },
     { k: 'tag', t: 'Stamm', txt: (r) => r.tag, val: (r) => r.tag, stamm: 1, kompakt: 1 },
-    { k: 'gesamt', t: 'Gesamt', num: 1, txt: (r) => pc(r.gesamt), val: (r) => r.gesamt, kl: (r) => klasseVon(r.gesamt), fett: 1, kompakt: 1 },
     { k: 'ed', t: 'Truppen/Punkt', num: 1, txt: (r) => pc(r.ed), val: (r) => r.ed, kl: (r) => klasseVon(r.ed), title: 'Faktor Truppen zu Punkten: Off+Deff-BH je 1.000 Punkte im Verhältnis zur Referenz', kompakt: 1 },
-    { k: 'ea', t: 'Raubzug/Truppe', num: 1, txt: (r) => pc(r.ea), val: (r) => r.ea, kl: (r) => klasseVon(r.ea), title: 'Faktor Raubzug zu Truppen: Beute im Verhältnis zur Tragekapazität der raubzugfähigen Truppen, verglichen mit der Referenz', kompakt: 1 },
+    { k: 'ea', t: 'Raubzug/Truppe', num: 1, txt: (r) => pc(r.ea), val: (r) => r.ea, kl: (r) => klasseVon(r.ea), title: 'Faktor Raubzug zu Truppen: Rekord-Beute in % des theoretischen Maximums, verglichen mit der Referenz', kompakt: 1 },
     { k: 'dichte', t: 'BH je 1.000 Pkt', num: 1, txt: (r) => (r.dichte == null ? '–' : fmt(r.dichte)), val: (r) => r.dichte, kompakt: 1 },
-    { k: 'ausl', t: 'Beute in % der Kapazität', num: 1, txt: (r) => (r.ausl == null ? '–' : r.ausl.toFixed(1).replace('.', ',') + ' %'), val: (r) => r.ausl, kompakt: 1 },
+    { k: 'maxTag', t: 'Max. Beute/Tag', num: 1, txt: (r) => fmt(r.maxTag), val: (r) => r.maxTag, title: 'Theoretisches Maximum an Raubzug-Beute pro Tag aus den Truppen jedes Dorfes: beste Aufteilung auf die 4 Stufen, durchgehend wiederholt, alle Stufen freigeschaltet (ohne Dorf-Daten: Truppen gleichmäßig auf die Dörfer verteilt)', kompakt: 1 },
     { k: 'hinweis', t: 'Hinweis', txt: (r) => r.hinweis, val: (r) => r.hinweis, grau: 1, kompakt: 1 },
+    { k: 'gesamt', t: 'Gesamt', num: 1, txt: (r) => pc(r.gesamt), val: (r) => r.gesamt, kl: (r) => klasseVon(r.gesamt), fett: 1 },
     { k: 'ep', t: 'Punkte', num: 1, txt: (r) => pc(r.ep), val: (r) => r.ep, kl: (r) => klasseVon(r.ep), title: 'Punkte im Verhältnis zur Referenz' },
     { k: 'et', t: 'Truppen', num: 1, txt: (r) => pc(r.et), val: (r) => r.et, kl: (r) => klasseVon(r.et), title: 'Off+Deff-Bauernhofplätze im Verhältnis zur Referenz' },
     { k: 'er', t: 'Raubzug', num: 1, txt: (r) => pc(r.er), val: (r) => r.er, kl: (r) => klasseVon(r.er), title: 'Raubzug-Quote im Verhältnis zur Ziel-Quote' },
@@ -408,6 +499,8 @@
     { k: 'quote', t: 'Raubzug-Quote', num: 1, txt: (r) => pc(r.quote), val: (r) => r.quote },
     { k: 'beute', t: 'Raubzug-Beute', num: 1, txt: (r) => fmt(r.beute), val: (r) => r.beute },
     { k: 'rekordDatum', t: 'Rekord am', txt: (r) => r.rekordDatum || '–', val: (r) => r.rekordDatum },
+    { k: 'ausl', t: 'Beute in % vom Max.', num: 1, txt: (r) => (r.ausl == null ? '–' : r.ausl.toFixed(1).replace('.', ',') + ' %'), val: (r) => r.ausl },
+    { k: 'maxArt', t: 'Max. berechnet', txt: (r) => r.maxArt || '–', val: (r) => r.maxArt, title: 'Je Dorf = aus den Truppen jedes Dorfes; geschätzt = Truppen gleichmäßig auf alle Dörfer verteilt' },
     { k: 'kap', t: 'Tragekapazität', num: 1, txt: (r) => fmt(r.kap), val: (r) => r.kap, title: 'Tragekapazität aller raubzugfähigen Truppen' },
   ];
   const spalten = () => COLS.filter((c) => (ergebnis.e.details || c.kompakt) && (!c.stamm || ergebnis.e.stamm));
@@ -559,8 +652,9 @@
         Feste Referenzen (leer = Median der ausgewerteten Spieler): Punkte <input type="number" id="gi-refp" min="0" value="${esc(e.refP)}" placeholder="Median">
         Off+Deff-BH <input type="number" id="gi-reft" min="0" value="${esc(e.refT)}" placeholder="Median">
         BH je 1.000 Punkte <input type="number" id="gi-refd" min="0" value="${esc(e.refD)}" placeholder="Median">
-        Beute in % der Kapazität <input type="number" id="gi-refa" min="0" step="0.1" value="${esc(e.refA)}" placeholder="Median"></p>
+        Beute in % vom Maximum <input type="number" id="gi-refa" min="0" step="0.1" value="${esc(e.refA)}" placeholder="Median"></p>
       </details>
+      <label><input type="checkbox" id="gi-dorf"${e.dorf ? ' checked' : ''}> Truppen je Dorf lesen (genauere Max. Beute/Tag, ein Abruf pro Spieler)</label><br>
       <label><input type="checkbox" id="gi-raubneu"${e.raubNeu ? ' checked' : ''}> Raubzug-Rangliste neu laden (ca. 30 Sekunden; sonst gespeicherte Werte)</label><br>
       <button id="gi-start">Alles auslesen &amp; auswerten</button><button id="gi-auswerten" title="Keine Abrufe, nur gespeicherte Daten">Nur gespeicherte Daten auswerten</button>
       <div id="gi-status" style="margin:4px 0"></div>
@@ -571,7 +665,7 @@
         <div id="gi-summary" style="margin:4px 0"></div>
         <div id="gi-bbwrap" style="display:none"><textarea id="gi-bb" rows="8" readonly></textarea><button id="gi-copy">In Zwischenablage kopieren</button></div>
         <div id="gi-table"></div>
-        <p style="margin:8px 0 0;color:#555">Alle Werte sind Prozent der Referenz (100 % = Referenz erreicht, standardmäßig der Median der ausgewerteten Spieler; feste Werte lassen sich unter Einstellungen eintragen). Gesamtwert = gewichtetes geometrisches Mittel, jeder Wert wird dafür auf ${CFG.scoreMin}–${CFG.scoreMax} % begrenzt: ein schwacher Bereich lässt sich nicht durch einen starken ausgleichen. Fehlt ein Wert (z. B. Truppen nicht freigegeben), wird der Gesamtwert aus den übrigen berechnet. <b>Punkte</b>: aktuelle Punkte. <b>Truppen</b>: Off+Deff-Bauernhofplätze. <b>Raubzug</b>: Quote des Rekords ÷ Ziel-Quote (die Quote bezieht Punkte und Dörfer schon ein, sie ist damit zugleich der Faktor Punkte zu Raubzug). <b>Truppen/Punkt</b>: Off+Deff-BH je 1.000 Punkte, zeigt, ob die Truppen zur Größe passen. <b>Raubzug/Truppe</b>: Raubzug-Beute in % der Tragekapazität der raubzugfähigen Truppen (Speer 25, Schwert 15, Axt 10, Bogen 10, LKav 80, ber. Bogen 50, SKav 50), zeigt, wie gut die Truppen auf Raubzug genutzt werden.</p>
+        <p style="margin:8px 0 0;color:#555">Alle Werte sind Prozent der Referenz (100 % = Referenz erreicht, standardmäßig der Median der ausgewerteten Spieler; feste Werte lassen sich unter Einstellungen eintragen). Gesamtwert = gewichtetes geometrisches Mittel, jeder Wert wird dafür auf ${CFG.scoreMin}–${CFG.scoreMax} % begrenzt: ein schwacher Bereich lässt sich nicht durch einen starken ausgleichen. Fehlt ein Wert (z. B. Truppen nicht freigegeben), wird der Gesamtwert aus den übrigen berechnet. <b>Punkte</b>: aktuelle Punkte. <b>Truppen</b>: Off+Deff-Bauernhofplätze. <b>Raubzug</b>: Quote des Rekords ÷ Ziel-Quote (die Quote bezieht Punkte und Dörfer schon ein, sie ist damit zugleich der Faktor Punkte zu Raubzug). <b>Truppen/Punkt</b>: Off+Deff-BH je 1.000 Punkte, zeigt, ob die Truppen zur Größe passen. <b>Raubzug/Truppe</b>: Raubzug-Rekord in % des theoretischen Maximums (siehe „Max. Beute/Tag“), verglichen mit der Referenz; zeigt, wie gut die Truppen auf Raubzug genutzt werden. <b>Max. Beute/Tag</b>: Tragekapazität der raubzugfähigen Truppen (Speer 25, Schwert 15, Axt 10, Bogen 10, LKav 80, ber. Bogen 50, SKav 50), je Dorf bestmöglich auf die vier Raubzug-Stufen verteilt (Beute je Lauf = Stufenfaktor × Kapazität, Dauer = ((Beute² × 100)^Exponent + Basis) × Faktor mit den Konstanten der Welt), 24 Stunden durchgehend neu gestartet. Die Truppen je Dorf werden aus der Truppenübersicht jedes Spielers gelesen; ohne diese Daten wird gleichmäßige Verteilung auf alle Dörfer angenommen. Das ist eine Obergrenze: sie setzt voraus, dass alle Stufen freigeschaltet sind und die Läufe ohne Pause neu gestartet werden.</p>
       </div>`;
     document.body.appendChild(box);
     q('.gi-close').onclick = () => (box.style.display = 'none');
