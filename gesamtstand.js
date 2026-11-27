@@ -392,23 +392,23 @@
   const pc = (v, d) => fmtP(v, d);
   const COLS = [
     { k: 'name', t: 'Spieler', txt: (r) => r.name, val: (r) => r.name, kompakt: 1 },
-    { k: 'tag', t: 'Stamm', txt: (r) => r.tag, val: (r) => r.tag, kompakt: 1, stamm: 1 },
+    { k: 'tag', t: 'Stamm', txt: (r) => r.tag, val: (r) => r.tag, stamm: 1, kompakt: 1 },
     { k: 'gesamt', t: 'Gesamt', num: 1, txt: (r) => pc(r.gesamt), val: (r) => r.gesamt, kl: (r) => klasseVon(r.gesamt), fett: 1, kompakt: 1 },
-    { k: 'ep', t: 'Punkte', num: 1, txt: (r) => pc(r.ep), val: (r) => r.ep, kl: (r) => klasseVon(r.ep), kompakt: 1, title: 'Punkte im Verhältnis zur Referenz' },
-    { k: 'et', t: 'Truppen', num: 1, txt: (r) => pc(r.et), val: (r) => r.et, kl: (r) => klasseVon(r.et), kompakt: 1, title: 'Off+Deff-Bauernhofplätze im Verhältnis zur Referenz' },
-    { k: 'er', t: 'Raubzug', num: 1, txt: (r) => pc(r.er), val: (r) => r.er, kl: (r) => klasseVon(r.er), kompakt: 1, title: 'Raubzug-Quote im Verhältnis zur Ziel-Quote' },
-    { k: 'ed', t: 'Truppen/Punkt', num: 1, txt: (r) => pc(r.ed), val: (r) => r.ed, kl: (r) => klasseVon(r.ed), kompakt: 1, title: 'Faktor Truppen zu Punkten: Off+Deff-BH je 1.000 Punkte im Verhältnis zur Referenz' },
-    { k: 'ea', t: 'Raubzug/Truppe', num: 1, txt: (r) => pc(r.ea), val: (r) => r.ea, kl: (r) => klasseVon(r.ea), kompakt: 1, title: 'Faktor Raubzug zu Truppen: Beute im Verhältnis zur Tragekapazität der raubzugfähigen Truppen, verglichen mit der Referenz' },
-    { k: 'hinweis', t: 'Hinweis', txt: (r) => r.hinweis, val: (r) => r.hinweis, kompakt: 1, grau: 1 },
+    { k: 'ed', t: 'Truppen/Punkt', num: 1, txt: (r) => pc(r.ed), val: (r) => r.ed, kl: (r) => klasseVon(r.ed), title: 'Faktor Truppen zu Punkten: Off+Deff-BH je 1.000 Punkte im Verhältnis zur Referenz', kompakt: 1 },
+    { k: 'ea', t: 'Raubzug/Truppe', num: 1, txt: (r) => pc(r.ea), val: (r) => r.ea, kl: (r) => klasseVon(r.ea), title: 'Faktor Raubzug zu Truppen: Beute im Verhältnis zur Tragekapazität der raubzugfähigen Truppen, verglichen mit der Referenz', kompakt: 1 },
+    { k: 'dichte', t: 'BH je 1.000 Pkt', num: 1, txt: (r) => (r.dichte == null ? '–' : fmt(r.dichte)), val: (r) => r.dichte, kompakt: 1 },
+    { k: 'ausl', t: 'Beute in % der Kapazität', num: 1, txt: (r) => (r.ausl == null ? '–' : r.ausl.toFixed(1).replace('.', ',') + ' %'), val: (r) => r.ausl, kompakt: 1 },
+    { k: 'hinweis', t: 'Hinweis', txt: (r) => r.hinweis, val: (r) => r.hinweis, grau: 1, kompakt: 1 },
+    { k: 'ep', t: 'Punkte', num: 1, txt: (r) => pc(r.ep), val: (r) => r.ep, kl: (r) => klasseVon(r.ep), title: 'Punkte im Verhältnis zur Referenz' },
+    { k: 'et', t: 'Truppen', num: 1, txt: (r) => pc(r.et), val: (r) => r.et, kl: (r) => klasseVon(r.et), title: 'Off+Deff-Bauernhofplätze im Verhältnis zur Referenz' },
+    { k: 'er', t: 'Raubzug', num: 1, txt: (r) => pc(r.er), val: (r) => r.er, kl: (r) => klasseVon(r.er), title: 'Raubzug-Quote im Verhältnis zur Ziel-Quote' },
     { k: 'punkte', t: 'Punkte aktuell', num: 1, txt: (r) => fmt(r.punkte), val: (r) => r.punkte },
     { k: 'doerfer', t: 'Dörfer', num: 1, txt: (r) => fmt(r.doerfer), val: (r) => r.doerfer },
     { k: 'bh', t: 'Off+Deff-BH', num: 1, txt: (r) => fmt(r.bh), val: (r) => r.bh },
-    { k: 'dichte', t: 'BH je 1.000 Pkt', num: 1, txt: (r) => (r.dichte == null ? '–' : fmt(r.dichte)), val: (r) => r.dichte },
     { k: 'quote', t: 'Raubzug-Quote', num: 1, txt: (r) => pc(r.quote), val: (r) => r.quote },
     { k: 'beute', t: 'Raubzug-Beute', num: 1, txt: (r) => fmt(r.beute), val: (r) => r.beute },
     { k: 'rekordDatum', t: 'Rekord am', txt: (r) => r.rekordDatum || '–', val: (r) => r.rekordDatum },
     { k: 'kap', t: 'Tragekapazität', num: 1, txt: (r) => fmt(r.kap), val: (r) => r.kap, title: 'Tragekapazität aller raubzugfähigen Truppen' },
-    { k: 'ausl', t: 'Beute in % der Kapazität', num: 1, txt: (r) => (r.ausl == null ? '–' : r.ausl.toFixed(1).replace('.', ',') + ' %'), val: (r) => r.ausl },
   ];
   const spalten = () => COLS.filter((c) => (ergebnis.e.details || c.kompakt) && (!c.stamm || ergebnis.e.stamm));
 
